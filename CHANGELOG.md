@@ -4,6 +4,17 @@ All notable changes to Subsoil are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [1.5.1]
+
+### Fixed
+
+- crt.sh queries now get a 60-second per-source default timeout instead of 30
+  seconds. crt.sh often takes 20–45 seconds and valid responses were being
+  discarded at the old limit.
+- crt.sh now gets four HTTP attempts and its 502/503 errors explain that the
+  upstream is overloaded and that Cert Spotter is an alternative CT source.
+  Upstream availability is still outside Subsoil's control.
+
 ## [1.5.0]
 
 ### Added

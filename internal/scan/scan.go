@@ -137,7 +137,7 @@ func Run(ctx context.Context, opt Options) (res *model.Result, err error) {
 		opt.Timeout = 5 * time.Second
 	}
 	if opt.SourceTimeout <= 0 {
-		opt.SourceTimeout = 30 * time.Second
+		opt.SourceTimeout = 60 * time.Second
 	}
 	if opt.MaxHosts <= 0 {
 		opt.MaxHosts = 5000

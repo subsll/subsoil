@@ -150,6 +150,9 @@ func (s *httpSource) fetch(ctx context.Context, domain string) ([]string, bool, 
 			retry = false
 		}
 		msg := fmt.Sprintf("%s: HTTP %d %s", s.name, resp.StatusCode, http.StatusText(resp.StatusCode))
+		if s.name == "crt.sh" && (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable) {
+			msg += " (upstream overloaded; retrying; certspotter can provide an alternative CT source)"
+		}
 		var apiErr struct {
 			Detail string `json:"detail"`
 		}
@@ -199,6 +202,11 @@ func NewSource(name string, opts Options) (Source, bool) {
 		return nil, false
 	}
 	s := &httpSource{name: name, base: base, client: opts.Client, timeout: opts.Timeout, attempts: 3, apiKey: opts.OTXKey, vlog: opts.VerboseLog}
+	if name == "crt.sh" {
+		// crt.sh is routinely slow and intermittently gateway-erroring. Give it
+		// one extra attempt; the caller's --source-timeout still bounds total time.
+		s.attempts = 4
+	}
 	switch name {
 	case "crt.sh":
 		s.url = func(base, domain string) string {

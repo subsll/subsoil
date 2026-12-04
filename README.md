@@ -15,7 +15,7 @@ hash-chained evidence log so results can be verified later.
 
 ```text
 $ subsoil scan example.com --no-brute --verbose
-  Subsoil 1.5.0  ·  low-observable DNS reconnaissance
+  Subsoil 1.5.1  ·  low-observable DNS reconnaissance
   target example.com  ·  standard  ·  50 qps  ·  20 workers
 
 [v] config: target=example.com resolvers=1.1.1.1:53 sources=crt.sh,certspotter workers=20 qps=50 timeout=5s
@@ -353,7 +353,7 @@ subsoil-example.com-20260101-120000/
     --timeout <dur>      per-query timeout (default 5s)
     --dns-servers <list> DNS servers (repeatable, comma separated, or system)
     --sources <list>     crt.sh, certspotter (default); otx, hackertarget, all, none
-    --source-timeout <d> per-source timeout (default 30s)
+    --source-timeout <d> per-source timeout (default 60s)
     --format <list>      text,json,md,html,graph (default all)
 -o, --out <dir>          output directory
     --max-hosts <n>      cap on names resolved/reported (default 5000)
@@ -536,8 +536,8 @@ You can also tune `--qps` and `--workers` yourself; keep workers around `qps/2`.
 Subsoil reuses a bounded pool of UDP sockets per resolver and rotates each
 socket after 512 queries, so a brute-force run creates a small number of
 router/NAT flows instead of one per word. Passive sources usually dominate wall
-time on small scans; the default per-source timeout is 30s and
-`--source-timeout` can lower it further.
+time on small scans. The default per-source timeout is 60s because crt.sh
+often takes 20–45 seconds; `--source-timeout` can lower or raise it.
 
 ---
 
@@ -579,9 +579,12 @@ initial DNS recon does not need.
 - **HTTP body hashing is capped** at 2 MiB; `body_len` says how much was read.
 - **AXFR uses port 53** and only one address per nameserver.
 - **No screenshots, JS rendering or crawling.** One request per host.
-- **Passive source uptime is outside our control.** crt.sh returns 502s under
-  load, and OTX requires an API key for passive DNS. Failures are recorded as
-  evidence.
+- **Passive source uptime is outside our control.** crt.sh is often slow
+  (20–45s) and returns intermittent 502s under load. Subsoil gives it a longer
+  budget and extra retries, but no client can make an overloaded upstream
+  reliable. Cert Spotter is the default fallback; use `--sources crt.sh,certspotter`
+  and inspect `report.json` for per-source errors. OTX requires an API key for
+  passive DNS.
 
 ---
 

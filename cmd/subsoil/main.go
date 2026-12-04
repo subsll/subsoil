@@ -124,7 +124,7 @@ func cmdScan(args []string) int {
 	fs.Var(&dnsServers, "resolver", "alias for --dns-servers")
 	fs.Var(&dnsServers, "resolvers", "alias for --dns-servers")
 	fs.StringVar(&sources, "sources", strings.Join(passive.DefaultSources, ","), "passive sources")
-	fs.DurationVar(&sourceTimeout, "source-timeout", 30*time.Second, "per-source timeout")
+	fs.DurationVar(&sourceTimeout, "source-timeout", 60*time.Second, "per-source timeout (crt.sh can be slow)")
 	fs.StringVar(&outDir, "o", "", "output directory")
 	fs.StringVar(&outDir, "out", "", "output directory")
 	fs.StringVar(&formats, "format", "text,json,md,html,graph", "report formats")

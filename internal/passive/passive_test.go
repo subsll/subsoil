@@ -71,6 +71,12 @@ func TestCertSpotterSource(t *testing.T) {
 
 func TestCrtShSource(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("q"); got != "%.example.com" {
+			t.Errorf("q = %q, want %%.example.com", got)
+		}
+		if got := r.URL.Query().Get("output"); got != "json" {
+			t.Errorf("output = %q, want json", got)
+		}
 		_, _ = w.Write([]byte(`[{"name_value":"a.example.com\nb.example.com","common_name":"a.example.com"}]`))
 	}))
 	defer srv.Close()
@@ -89,6 +95,64 @@ func TestCrtShSource(t *testing.T) {
 	}
 	if len(names) != 2 || names[0] != "a.example.com" || names[1] != "b.example.com" {
 		t.Fatalf("names = %v", names)
+	}
+}
+
+func TestCrtShRetriesGatewayError(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name_value":"www.example.com"}]`))
+	}))
+	defer srv.Close()
+
+	raw, ok := NewSource("crt.sh", Options{
+		Client:    srv.Client(),
+		Timeout:   5 * time.Second,
+		Endpoints: map[string]string{"crt.sh": srv.URL},
+	})
+	if !ok {
+		t.Fatal("crt.sh source not available")
+	}
+	src := raw.(*httpSource)
+	src.attempts = 2
+	names, err := src.Lookup(t.Context(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || len(names) != 1 || names[0] != "www.example.com" {
+		t.Fatalf("calls=%d names=%v", calls, names)
+	}
+}
+
+func TestCrtShGatewayErrorHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	raw, ok := NewSource("crt.sh", Options{
+		Client:    srv.Client(),
+		Timeout:   5 * time.Second,
+		Endpoints: map[string]string{"crt.sh": srv.URL},
+	})
+	if !ok {
+		t.Fatal("crt.sh source not available")
+	}
+	src := raw.(*httpSource)
+	src.attempts = 1
+	_, err := src.Lookup(t.Context(), "example.com")
+	if err == nil {
+		t.Fatal("expected gateway error")
+	}
+	for _, want := range []string{"HTTP 502", "upstream overloaded", "certspotter"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want %q", err, want)
+		}
 	}
 }
 
