@@ -45,34 +45,36 @@ func (nopLogger) Warn(string, ...any)    {}
 
 // Options configures a scan.
 type Options struct {
-	Domain        string
-	OutDir        string
-	PassiveOnly   bool
-	Brute         bool
-	Extended      bool
-	WordlistPaths []string
-	AXFR          bool
-	HTTP          bool
-	SRV           bool
-	PTR           bool
-	Recursive     bool
-	IPv6          bool
-	NoIPLookup    bool
-	Capture       bool
-	Workers       int
-	QPS           int
-	Timeout       time.Duration
-	Resolvers     []string
-	Sources       []string
-	SourceTimeout time.Duration
-	OTXKey        string
-	MaxHosts      int
-	MaxHTTP       int
-	Exclude       *regexp.Regexp
-	EmailAnalysis bool
-	DKIMSelectors []string
-	Log           Logger
-	Stage         func(string)
+	Domain             string
+	OutDir             string
+	PassiveOnly        bool
+	Brute              bool
+	Extended           bool
+	WordlistPaths      []string
+	AXFR               bool
+	HTTP               bool
+	SRV                bool
+	PTR                bool
+	Recursive          bool
+	IPv6               bool
+	NoIPLookup         bool
+	Capture            bool
+	Workers            int
+	QPS                int
+	Timeout            time.Duration
+	Resolvers          []string
+	Sources            []string
+	SourceTimeout      time.Duration
+	SourceEndpoints    map[string]string
+	DisableCrtFallback bool
+	OTXKey             string
+	MaxHosts           int
+	MaxHTTP            int
+	Exclude            *regexp.Regexp
+	EmailAnalysis      bool
+	DKIMSelectors      []string
+	Log                Logger
+	Stage              func(string)
 }
 
 func (o *Options) stage(name string) {
@@ -314,19 +316,21 @@ func Run(ctx context.Context, opt Options) (res *model.Result, err error) {
 
 	// Start passive collection early: it is the slowest network step.
 	var (
-		passCh    chan passResult
+		passCh    chan []passive.Outcome
 		passNames []string
 	)
 	if len(opt.Sources) > 0 {
 		opt.stage("passive sources")
-		passCh = make(chan passResult, 1)
+		passCh = make(chan []passive.Outcome, 1)
 		go func() {
-			names, errs := passive.Resolve(ctx, domain, opt.Sources, passive.Options{
-				Timeout:    opt.SourceTimeout,
-				OTXKey:     opt.OTXKey,
-				VerboseLog: func(format string, args ...any) { opt.Log.Verbose(format, args...) },
+			passCh <- passive.ResolveAll(ctx, domain, opt.Sources, passive.Options{
+				Timeout:            opt.SourceTimeout,
+				OTXKey:             opt.OTXKey,
+				NameLimit:          opt.MaxHosts,
+				Endpoints:          opt.SourceEndpoints,
+				DisableCrtFallback: opt.DisableCrtFallback,
+				VerboseLog:         func(format string, args ...any) { opt.Log.Verbose(format, args...) },
 			})
-			passCh <- passResult{names: names, errs: errs}
 		}()
 		opt.Log.Info("passive sources: %s", strings.Join(opt.Sources, ", "))
 	}
@@ -417,28 +421,42 @@ func Run(ctx context.Context, opt Options) (res *model.Result, err error) {
 	// Collect passive names.
 	if passCh != nil {
 		opt.stage("passive sources")
-		pr := <-passCh
-		for _, src := range opt.Sources {
-			if _, failed := pr.errs[src]; failed {
+		for _, out := range <-passCh {
+			if out.Err != nil {
+				src := out.Source
+				msg := strings.TrimPrefix(out.Err.Error(), src+": ")
+				opt.Log.Warn("passive %s: %s", src, msg)
+				addErr("passive %s: %s", src, msg)
+				record("source_error", domain, "passive:"+src, map[string]any{"error": msg})
 				continue
 			}
-			names := pr.names[src]
-			opt.Log.Info("%s: %d name(s)", src, len(names))
-			for _, name := range names {
+			provider := out.Provider
+			if provider == "" {
+				provider = out.Source
+			}
+			if provider != out.Source {
+				reason := ""
+				if out.FallbackError != nil {
+					reason = out.FallbackError.Error()
+				}
+				opt.Log.Info("%s: %d name(s) via %s fallback", out.Source, len(out.Names), provider)
+				record("source_fallback", domain, "passive:"+out.Source, map[string]any{
+					"provider": provider, "error": reason,
+				})
+			} else {
+				opt.Log.Info("%s: %d name(s)", out.Source, len(out.Names))
+			}
+			for _, name := range out.Names {
 				if excluded(name) || len(passNames) >= 100000 {
 					continue
 				}
 				passNames = append(passNames, name)
 				res.Stats.PassiveNames++
-				addHost(name, nil, nil, "", src, false)
-				record("subdomain", name, "passive:"+src, map[string]any{"source": src})
+				addHost(name, nil, nil, "", provider, false)
+				record("subdomain", name, "passive:"+provider, map[string]any{
+					"source": provider, "requested_source": out.Source,
+				})
 			}
-		}
-		for src, serr := range pr.errs {
-			msg := strings.TrimPrefix(serr.Error(), src+": ")
-			opt.Log.Warn("passive %s: %s", src, msg)
-			addErr("passive %s: %s", src, msg)
-			record("source_error", domain, "passive:"+src, map[string]any{"error": msg})
 		}
 		passNames = dedupeSorted(passNames)
 		opt.Log.Verbose("passive names: %d unique", len(passNames))
@@ -811,11 +829,6 @@ func Run(ctx context.Context, opt Options) (res *model.Result, err error) {
 		addErr("evidence write failed: %v", aerr)
 	}
 	return res, nil
-}
-
-type passResult struct {
-	names map[string][]string
-	errs  map[string]error
 }
 
 func resolveNames(ctx context.Context, r *dnsx.Resolver, names []string, workers int, ipv6 bool, rec *evidence.Recorder, addErr func(string, ...any)) []resolvedName {

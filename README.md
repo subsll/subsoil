@@ -15,7 +15,7 @@ hash-chained evidence log so results can be verified later.
 
 ```text
 $ subsoil scan example.com --no-brute --verbose
-  Subsoil 1.5.1  ·  low-observable DNS reconnaissance
+  Subsoil 1.5.2  ·  low-observable DNS reconnaissance
   target example.com  ·  standard  ·  50 qps  ·  20 workers
 
 [v] config: target=example.com resolvers=1.1.1.1:53 sources=crt.sh,certspotter workers=20 qps=50 timeout=5s
@@ -196,13 +196,14 @@ exposure to **your** address at zero in the default path:
 - **Browser-like HTTP fingerprints.** One request per host, current browser
   User-Agent, no crawling.
 - **No telemetry.** The only outbound traffic is DNS, the passive sources you
-  enable, and opted-in HTTP probes.
+  enable (plus the automatic crt.name CT fallback unless you pass
+  `--no-crt-fallback`), and opted-in HTTP probes.
 
 ### What still leaks
 
 | Observer | What it can see |
 | --- | --- |
-| crt.sh / Cert Spotter / OTX / HackerTarget | Your IP and the domain you asked about |
+| crt.sh / crt.name / Cert Spotter / OTX / HackerTarget | Your IP and the domain you asked about |
 | Your recursive resolver | Every name you looked up, and your IP |
 | Authoritative nameservers | The resolver's IP and the query pattern |
 | Target web server (`--http`) | Your IP, TLS fingerprint, User-Agent |
@@ -225,6 +226,8 @@ Every observation is one line of `evidence.jsonl`:
 - `prev_hash` links each record to its predecessor. Editing, deleting or
   reordering a record breaks the chain at that point.
 - `data.rrs_sha256` is SHA-256 over the sorted canonical RRset lines (TTL zeroed).
+- A successful crt.sh failover emits `source_fallback` with the fallback provider
+  and original error; names from the fallback have `source: passive:crt.name`.
 - The **chain root** is the hash of the last record; it is printed in the report
   and stored in `report.json`.
 
@@ -354,6 +357,7 @@ subsoil-example.com-20260101-120000/
     --dns-servers <list> DNS servers (repeatable, comma separated, or system)
     --sources <list>     crt.sh, certspotter (default); otx, hackertarget, all, none
     --source-timeout <d> per-source timeout (default 60s)
+    --no-crt-fallback    do not use crt.name when crt.sh fails
     --format <list>      text,json,md,html,graph (default all)
 -o, --out <dir>          output directory
     --max-hosts <n>      cap on names resolved/reported (default 5000)
@@ -421,6 +425,38 @@ subsoil scan example.com --dns-servers 10.0.0.53:5353 --dns-servers 10.0.0.54
 Servers are rotated per query; on timeout, `REFUSED` or `SERVFAIL` the next
 server is tried. `--resolver`, `--resolvers` and `--dns-server` remain aliases.
 Only classic DNS over UDP/TCP is supported; DoH/DoT URLs are not accepted.
+
+---
+
+## crt.sh fallback
+
+crt.sh's public endpoint intermittently returns HTTP 429/502 when it is
+overloaded. Subsoil handles that with a bounded, transparent failover:
+
+1. crt.sh gets four attempts within its share of `--source-timeout` (up to one
+   third of the budget, capped at 15s, is reserved for the fallback).
+2. If it still fails, Subsoil queries the independent `crt.name` CT index using
+   the target's registrable domain. This works for apex and subdomain targets.
+3. Fallback subdomains are attributed to `crt.name` in host sources, JSON and
+   the evidence log. A `source_fallback` evidence record keeps the primary
+   crt.sh error for audit.
+4. Names from each passive source are capped at `--max-hosts` so a large CT
+   dataset cannot blow up reports or evidence.
+
+This fallback needs no API key. It is enabled by default when crt.sh is selected,
+including in the default source list. Use `--no-crt-fallback` if you do not want
+Subsoil to contact crt.name. If the fallback also fails, both errors are shown
+and the other configured sources still run. The terminal warning changes from a
+crt.sh 502 to a success line such as:
+
+```text
+[*] crt.sh: 1,234 name(s) via crt.name fallback
+[*] certspotter: 567 name(s)
+```
+
+crt.name is a third-party CT search service with its own rate limits and
+availability. It is contacted with the target domain, just like the other
+passive sources.
 
 ---
 
@@ -537,7 +573,10 @@ Subsoil reuses a bounded pool of UDP sockets per resolver and rotates each
 socket after 512 queries, so a brute-force run creates a small number of
 router/NAT flows instead of one per word. Passive sources usually dominate wall
 time on small scans. The default per-source timeout is 60s because crt.sh
-often takes 20–45 seconds; `--source-timeout` can lower or raise it.
+often takes 20–45 seconds; `--source-timeout` can lower or raise it. For crt.sh,
+up to one third of that budget (capped at 15s) is reserved for the crt.name
+fallback, so the total stays within the configured source timeout; with the
+default 60s, crt.sh gets 45s and the fallback gets 15s.
 
 ---
 
@@ -580,11 +619,12 @@ initial DNS recon does not need.
 - **AXFR uses port 53** and only one address per nameserver.
 - **No screenshots, JS rendering or crawling.** One request per host.
 - **Passive source uptime is outside our control.** crt.sh is often slow
-  (20–45s) and returns intermittent 502s under load. Subsoil gives it a longer
-  budget and extra retries, but no client can make an overloaded upstream
-  reliable. Cert Spotter is the default fallback; use `--sources crt.sh,certspotter`
-  and inspect `report.json` for per-source errors. OTX requires an API key for
-  passive DNS.
+  (20–45s) and returns intermittent 429/502s under load. Subsoil gives it extra
+  retries and automatically falls back to the independent crt.name CT index when
+  it still fails. Fallback names are labelled `crt.name`, and the evidence log
+  records a `source_fallback` event. Use `--no-crt-fallback` to keep crt.sh
+  strict. If both CT providers fail, the scan warns and continues with other
+  sources. OTX requires an API key for passive DNS.
 
 ---
 
@@ -595,7 +635,7 @@ cmd/subsoil/          CLI, welcome screen and flags
 internal/scan/        orchestration and evidence emission
 internal/dnsx/        resolver, RR canonicalisation, AXFR
 internal/brute/       worker pool and wildcard filtering
-internal/passive/     crt.sh, Cert Spotter, OTX, HackerTarget
+internal/passive/     crt.sh (+ crt.name fallback), Cert Spotter, OTX, HackerTarget
 internal/probe/       HTTP(S) probing
 internal/evidence/    hash-chained log and verifier
 internal/report/      terminal, JSON, Markdown, HTML, CSV

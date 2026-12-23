@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -491,4 +493,79 @@ func containsString(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestScanUsesCrtNameFallback(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/search" {
+			t.Errorf("fallback path = %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte("www.example.test\napi.example.test\nexample.test\n"))
+	}))
+	defer fallback.Close()
+
+	outDir := t.TempDir()
+	res, err := Run(context.Background(), Options{
+		Domain:          "example.test",
+		OutDir:          outDir,
+		PassiveOnly:     true,
+		Sources:         []string{"crt.sh"},
+		SourceTimeout:   3 * time.Second,
+		SourceEndpoints: map[string]string{"crt.sh": primary.URL, "crt.name": fallback.URL},
+		MaxHosts:        10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Errors) != 0 {
+		t.Fatalf("fallback scan reported errors: %v", res.Errors)
+	}
+	got := map[string]bool{}
+	for _, h := range res.Hosts {
+		if len(h.Sources) != 0 && h.Sources[0] == "crt.name" {
+			got[h.Name] = true
+		}
+	}
+	for _, name := range []string{"api.example.test", "www.example.test"} {
+		if !got[name] {
+			t.Fatalf("fallback host %s missing from %+v", name, res.Hosts)
+		}
+	}
+
+	f, err := os.Open(filepath.Join(outDir, "evidence.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var sawFallback, sawSubdomain bool
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var rec evidence.Record
+		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
+			t.Fatal(err)
+		}
+		switch rec.Type {
+		case "source_fallback":
+			if rec.Source == "passive:crt.sh" && strings.Contains(string(rec.Data), "crt.name") {
+				sawFallback = true
+			}
+		case "subdomain":
+			if rec.Source == "passive:crt.name" && strings.Contains(string(rec.Data), `"requested_source":"crt.sh"`) {
+				sawSubdomain = true
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !sawFallback || !sawSubdomain {
+		t.Fatalf("evidence fallback=%v subdomain=%v", sawFallback, sawSubdomain)
+	}
+	if !res.Evidence.ChainOK {
+		t.Fatal("evidence chain is not valid")
+	}
 }

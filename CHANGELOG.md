@@ -4,6 +4,22 @@ All notable changes to Subsoil are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [1.5.2]
+
+### Added
+
+- Automatic crt.sh failover to the independent crt.name CT index when the
+  crt.sh API returns an error or times out. Fallback names are labelled
+  `crt.name`, and a `source_fallback` evidence record preserves the primary
+  error. `--no-crt-fallback` opts out.
+- Passive source result lists are capped at `--max-hosts` per source to keep
+  large CT datasets from bloating reports and the evidence log.
+
+### Fixed
+
+- A crt.sh HTTP 502 no longer leaves the default scan with only a warning when
+  crt.name can supply the missing CT names.
+
 ## [1.5.1]
 
 ### Fixed

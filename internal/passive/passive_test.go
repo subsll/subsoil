@@ -129,30 +129,186 @@ func TestCrtShRetriesGatewayError(t *testing.T) {
 	}
 }
 
-func TestCrtShGatewayErrorHint(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func TestCrtShFallsBackToCrtName(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad gateway", http.StatusBadGateway)
 	}))
-	defer srv.Close()
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/search" {
+			t.Errorf("fallback path = %q, want /v1/search", r.URL.Path)
+		}
+		if got := r.URL.Query().Get("apex"); got != "example.com" {
+			t.Errorf("fallback apex = %q, want example.com", got)
+		}
+		_, _ = w.Write([]byte("www.example.com\napi.www.example.com\nother.example.com\n*.wild.www.example.com\n"))
+	}))
+	defer fallback.Close()
 
 	raw, ok := NewSource("crt.sh", Options{
-		Client:    srv.Client(),
-		Timeout:   5 * time.Second,
-		Endpoints: map[string]string{"crt.sh": srv.URL},
+		Timeout: 2 * time.Second,
+		Endpoints: map[string]string{
+			"crt.sh":   primary.URL,
+			"crt.name": fallback.URL,
+		},
 	})
 	if !ok {
 		t.Fatal("crt.sh source not available")
 	}
 	src := raw.(*httpSource)
 	src.attempts = 1
-	_, err := src.Lookup(t.Context(), "example.com")
-	if err == nil {
-		t.Fatal("expected gateway error")
+	names, err := src.Lookup(t.Context(), "www.example.com")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"HTTP 502", "upstream overloaded", "certspotter"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error = %q, want %q", err, want)
+	want := "api.www.example.com,wild.www.example.com"
+	if strings.Join(names, ",") != want {
+		t.Fatalf("names = %v, want %s", names, want)
+	}
+	if src.Provider() != "crt.name" {
+		t.Fatalf("provider = %q, want crt.name", src.Provider())
+	}
+	if src.FallbackError() == nil {
+		t.Fatal("fallback error should preserve the primary failure")
+	}
+}
+
+func TestCrtShFallbackFailure(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	}))
+	defer fallback.Close()
+
+	raw, ok := NewSource("crt.sh", Options{
+		Timeout: 2 * time.Second,
+		Endpoints: map[string]string{
+			"crt.sh":   primary.URL,
+			"crt.name": fallback.URL,
+		},
+	})
+	if !ok {
+		t.Fatal("crt.sh source not available")
+	}
+	src := raw.(*httpSource)
+	src.attempts = 1
+	if _, err := src.Lookup(t.Context(), "example.com"); err == nil {
+		t.Fatal("expected fallback failure")
+	} else {
+		for _, want := range []string{"HTTP 502", "upstream overloaded", "crt.name fallback failed", "HTTP 503"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("error = %q, want %q", err, want)
+			}
 		}
+	}
+	if src.Provider() != "crt.sh" {
+		t.Fatalf("provider = %q, want crt.sh when fallback fails", src.Provider())
+	}
+}
+
+func TestCrtShFallbackNameLimit(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("c.example.com\na.example.com\nb.example.com\n"))
+	}))
+	defer fallback.Close()
+
+	raw, ok := NewSource("crt.sh", Options{
+		Timeout:   2 * time.Second,
+		NameLimit: 2,
+		Endpoints: map[string]string{
+			"crt.sh":   primary.URL,
+			"crt.name": fallback.URL,
+		},
+	})
+	if !ok {
+		t.Fatal("crt.sh source not available")
+	}
+	src := raw.(*httpSource)
+	src.attempts = 1
+	names, err := src.Lookup(t.Context(), "example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(names, ",") != "a.example.com,b.example.com" {
+		t.Fatalf("names = %v, want the alphabetical first two", names)
+	}
+}
+
+func TestCrtShFallbackCanBeDisabled(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer primary.Close()
+	var fallbackCalls atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackCalls.Add(1)
+		_, _ = w.Write([]byte("fallback.example.com\n"))
+	}))
+	defer fallback.Close()
+
+	raw, ok := NewSource("crt.sh", Options{
+		Timeout:            2 * time.Second,
+		DisableCrtFallback: true,
+		Endpoints: map[string]string{
+			"crt.sh":   primary.URL,
+			"crt.name": fallback.URL,
+		},
+	})
+	if !ok {
+		t.Fatal("crt.sh source not available")
+	}
+	src := raw.(*httpSource)
+	src.attempts = 1
+	if _, err := src.Lookup(t.Context(), "example.com"); err == nil || !strings.Contains(err.Error(), "HTTP 502") {
+		t.Fatalf("error = %v, want HTTP 502", err)
+	}
+	if got := fallbackCalls.Load(); got != 0 {
+		t.Fatalf("disabled fallback was called %d time(s)", got)
+	}
+	if src.Provider() != "crt.sh" {
+		t.Fatalf("provider = %q, want crt.sh", src.Provider())
+	}
+}
+
+func TestResolveAllReportsFallbackProvider(t *testing.T) {
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+	}))
+	defer primary.Close()
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("fallback.example.com\n"))
+	}))
+	defer fallback.Close()
+
+	outcomes := ResolveAll(t.Context(), "example.com", []string{"crt.sh"}, Options{
+		Timeout: 5 * time.Second,
+		Endpoints: map[string]string{
+			"crt.sh":   primary.URL,
+			"crt.name": fallback.URL,
+		},
+	})
+	if len(outcomes) != 1 {
+		t.Fatalf("outcomes = %+v", outcomes)
+	}
+	got := outcomes[0]
+	if got.Err != nil {
+		t.Fatal(got.Err)
+	}
+	if got.Source != "crt.sh" || got.Provider != "crt.name" {
+		t.Fatalf("source/provider = %q/%q", got.Source, got.Provider)
+	}
+	if got.FallbackError == nil {
+		t.Fatal("fallback error missing from outcome")
+	}
+	if strings.Join(got.Names, ",") != "fallback.example.com" {
+		t.Fatalf("names = %v", got.Names)
 	}
 }
 

@@ -83,6 +83,7 @@ func cmdScan(args []string) int {
 		dnsServers    stringList
 		sources       string
 		sourceTimeout time.Duration
+		noCrtFallback bool
 		outDir        string
 		formats       string
 		maxHosts      int
@@ -125,6 +126,7 @@ func cmdScan(args []string) int {
 	fs.Var(&dnsServers, "resolvers", "alias for --dns-servers")
 	fs.StringVar(&sources, "sources", strings.Join(passive.DefaultSources, ","), "passive sources")
 	fs.DurationVar(&sourceTimeout, "source-timeout", 60*time.Second, "per-source timeout (crt.sh can be slow)")
+	fs.BoolVar(&noCrtFallback, "no-crt-fallback", false, "do not fall back to crt.name when crt.sh fails")
 	fs.StringVar(&outDir, "o", "", "output directory")
 	fs.StringVar(&outDir, "out", "", "output directory")
 	fs.StringVar(&formats, "format", "text,json,md,html,graph", "report formats")
@@ -310,34 +312,35 @@ func cmdScan(args []string) int {
 	}
 
 	res, err := scan.Run(ctx, scan.Options{
-		Domain:        domain,
-		OutDir:        outDir,
-		PassiveOnly:   passiveOnly,
-		Brute:         brute,
-		Extended:      extended,
-		WordlistPaths: wordlists.values,
-		AXFR:          axfr,
-		HTTP:          httpProbe,
-		SRV:           srv,
-		PTR:           ptr,
-		Recursive:     recursive,
-		IPv6:          ipv6,
-		NoIPLookup:    !resolveIPs,
-		EmailAnalysis: emailAnalysis,
-		DKIMSelectors: dkimSelectorList,
-		Capture:       capture,
-		Workers:       workers,
-		QPS:           qps,
-		Timeout:       timeout,
-		Resolvers:     resolverList,
-		Sources:       sourceList,
-		SourceTimeout: sourceTimeout,
-		OTXKey:        otxKey,
-		MaxHosts:      maxHosts,
-		MaxHTTP:       maxHTTP,
-		Exclude:       excl,
-		Log:           log,
-		Stage:         stage,
+		Domain:             domain,
+		OutDir:             outDir,
+		PassiveOnly:        passiveOnly,
+		Brute:              brute,
+		Extended:           extended,
+		WordlistPaths:      wordlists.values,
+		AXFR:               axfr,
+		HTTP:               httpProbe,
+		SRV:                srv,
+		PTR:                ptr,
+		Recursive:          recursive,
+		IPv6:               ipv6,
+		NoIPLookup:         !resolveIPs,
+		EmailAnalysis:      emailAnalysis,
+		DKIMSelectors:      dkimSelectorList,
+		Capture:            capture,
+		Workers:            workers,
+		QPS:                qps,
+		Timeout:            timeout,
+		Resolvers:          resolverList,
+		Sources:            sourceList,
+		SourceTimeout:      sourceTimeout,
+		DisableCrtFallback: noCrtFallback,
+		OTXKey:             otxKey,
+		MaxHosts:           maxHosts,
+		MaxHTTP:            maxHTTP,
+		Exclude:            excl,
+		Log:                log,
+		Stage:              stage,
 	})
 	if spin != nil {
 		spin.Stop()
